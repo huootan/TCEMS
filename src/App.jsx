@@ -547,8 +547,8 @@ export default function App() {
     setTimePicker({ ...timePicker, isOpen: false });
   };
 
-  // --- Components ---
-  const ApprovalQueue = () => (
+  // --- 改為普通的渲染函數 (Render Functions) ---
+  const renderApprovalQueue = () => (
     <div className="space-y-6">
       <div className="bg-white p-6 rounded-lg shadow-sm border border-slate-200">
         <div className="flex justify-between items-center mb-4">
@@ -595,7 +595,7 @@ export default function App() {
     </div>
   );
 
-  const InventoryOverview = ({ readOnly = false }) => {
+  const renderInventoryOverview = (readOnly = false) => {
     const filteredLoans = activeLoans.filter(loan => {
       if (!loanSearch.trim()) return true;
       const term = loanSearch.toLowerCase();
@@ -643,7 +643,7 @@ export default function App() {
     );
   };
 
-  const InventoryManager = ({ readOnly = false }) => {
+  const renderInventoryManager = (readOnly = false) => {
     const itemLoans = viewDetailItem ? activeLoans.filter(loan => loan.itemId === viewDetailItem.id) : [];
     const filteredInventory = inventory.filter(item => {
       if (!inventorySearch.trim()) return true;
@@ -750,7 +750,7 @@ export default function App() {
     );
   };
 
-  const TransactionLogs = ({ readOnly = false }) => (
+  const renderTransactionLogs = (readOnly = false) => (
     <div className="bg-white p-6 rounded-lg shadow-sm border border-slate-200">
       <div className="flex flex-col md:flex-row justify-between items-start md:items-center mb-4 gap-4">
         <h3 className="text-lg font-bold text-slate-800 flex items-center gap-2"><History className="w-5 h-5 text-slate-600" /> 借還歷史紀錄 {readOnly && <span className="text-xs bg-slate-200 text-slate-600 px-2 py-0.5 rounded-full">僅供檢視</span>}</h3>
@@ -774,7 +774,7 @@ export default function App() {
     </div>
   );
 
-  const SystemSettings = () => (
+  const renderSystemSettings = () => (
     <div className="max-w-xl mx-auto bg-white p-8 rounded-lg shadow-md border border-slate-200">
       <h3 className="text-xl font-bold text-slate-800 mb-6 flex items-center gap-2"><Settings className="w-6 h-6 text-slate-600" /> 系統安全設定</h3>
       <div className="bg-blue-50 p-6 rounded-lg border border-blue-200 text-blue-800">
@@ -787,7 +787,7 @@ export default function App() {
     </div>
   );
 
-  const UserBorrowInterface = () => {
+  const renderUserBorrowInterface = () => {
     const availableItems = inventory.filter((i) => i.inStock > 0 && (i.nameZh?.toLowerCase().includes(borrowItemSearch.toLowerCase()) || i.location?.toLowerCase().includes(borrowItemSearch.toLowerCase())));
     return (
       <div className="max-w-2xl mx-auto bg-white p-8 rounded-lg shadow-md border border-slate-200">
@@ -898,14 +898,15 @@ export default function App() {
         )}
 
         <div className="animate-fade-in">
-          {activeTab === 'approval' && role === 'admin' && <ApprovalQueue />}
-          {activeTab === 'dashboard' && role === 'admin' && <InventoryOverview readOnly={false} />}
-          {activeTab === 'inventory' && role === 'admin' && <InventoryManager readOnly={false} />}
-          {activeTab === 'history' && role === 'admin' && <TransactionLogs readOnly={false} />}
-          {activeTab === 'settings' && role === 'admin' && <SystemSettings />}
-          {role === 'user' && userTab === 'borrow_form' && <UserBorrowInterface />}
-          {role === 'user' && userTab === 'view_dashboard' && <InventoryOverview readOnly={true} />}
-          {role === 'user' && userTab === 'view_inventory' && <InventoryManager readOnly={true} />}
+          {/* 在這裡改為呼叫函數的渲染方式 */}
+          {activeTab === 'approval' && role === 'admin' && renderApprovalQueue()}
+          {activeTab === 'dashboard' && role === 'admin' && renderInventoryOverview(false)}
+          {activeTab === 'inventory' && role === 'admin' && renderInventoryManager(false)}
+          {activeTab === 'history' && role === 'admin' && renderTransactionLogs(false)}
+          {activeTab === 'settings' && role === 'admin' && renderSystemSettings()}
+          {role === 'user' && userTab === 'borrow_form' && renderUserBorrowInterface()}
+          {role === 'user' && userTab === 'view_dashboard' && renderInventoryOverview(true)}
+          {role === 'user' && userTab === 'view_inventory' && renderInventoryManager(true)}
         </div>
       </main>
       
