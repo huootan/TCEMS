@@ -1,4 +1,4 @@
-// 20260511 真實Firebase + 資安升級版 + Google登入版
+// 20260511 真實Firebase + 電子郵件密碼登入版
 import React, { useState, useEffect, useRef } from 'react';
 import {
   Package, Calendar, Clock, User, LayoutDashboard, History, PlusCircle,
@@ -13,10 +13,9 @@ import { initializeApp } from 'firebase/app';
 import {
   getAuth,
   signInAnonymously,
+  signInWithEmailAndPassword, // 加回信箱密碼登入
   signOut,
   onAuthStateChanged,
-  GoogleAuthProvider,   // 新增 Google 驗證提供者
-  signInWithPopup       // 新增 彈窗登入方法
 } from 'firebase/auth';
 import {
   getFirestore, collection, doc, addDoc, updateDoc, deleteDoc,
@@ -24,8 +23,6 @@ import {
 } from 'firebase/firestore';
 
 // --- Firebase 初始化設定區 ---
-// ⚠️ 資安強烈警告：目前為了讓你方便測試先寫死在此。
-// 正式上線或放上 GitHub 前，請務必改用環境變數 (例如 import.meta.env.VITE_FIREBASE_API_KEY)
 const firebaseConfig = {
   apiKey: "AIzaSyDWSRg2CrBkiftBCOtPaNMhauN1S7tXDQ0",
   authDomain: 'warehouse-system-c3ca1.firebaseapp.com',
@@ -52,8 +49,10 @@ export default function App() {
   const [userTab, setUserTab] = useState('borrow_form');
   const [role, setRole] = useState('user');
   
-  // 登入 Modal 狀態 (已移除 Email 與 Password 狀態，改用 Google 登入)
+  // 登入 Modal 狀態 (加回 Email 與 Password 狀態)
   const [showLoginModal, setShowLoginModal] = useState(false);
+  const [loginEmail, setLoginEmail] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
   
   // Data States
   const [inventory, setInventory] = useState([]);
@@ -126,6 +125,8 @@ export default function App() {
   const handleRoleSwitch = async (targetRole) => {
     if (targetRole === 'admin') {
       if (role === 'admin') return;
+      setLoginEmail('');
+      setLoginPassword('');
       setShowLoginModal(true);
     } else {
       // 登出管理員並重新以匿名身分登入 (一般使用者模式)
@@ -143,26 +144,20 @@ export default function App() {
     }
   };
 
-  // Google 登入處理函式
-  const handleGoogleLogin = async () => {
+  // 電子郵件密碼登入處理函式
+  const handleLoginSubmit = async (e) => {
+    e.preventDefault();
     try {
       setLoading(true);
-      const provider = new GoogleAuthProvider();
-      // 可選擇性加上 customParameters 強制選擇帳號
-      // provider.setCustomParameters({ prompt: 'select_account' });
-      
-      await signInWithPopup(auth, provider);
+      await signInWithEmailAndPassword(auth, loginEmail, loginPassword);
       setRole('admin');
       setActiveTab('approval');
       showNotification('管理員登入成功！');
       setShowLoginModal(false);
     } catch (error) {
       console.error(error);
-      if (error.code === 'auth/popup-closed-by-user') {
-        showNotification('您已取消登入', 'warning');
-      } else {
-        showNotification('登入失敗，請確認網路或 Firebase 設定！', 'error');
-      }
+      showNotification('帳號或密碼錯誤，拒絕存取！', 'error');
+      setLoginPassword('');
     } finally {
       setLoading(false);
     }
@@ -188,7 +183,7 @@ export default function App() {
     // 監聽登入狀態改變
     const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
       setUser(currentUser);
-      // 若 currentUser 存在且不是匿名登入 (代表是 Google 登入)，即賦予管理員權限
+      // 若 currentUser 存在且不是匿名登入，即賦予管理員權限
       if (currentUser && !currentUser.isAnonymous) {
         setRole('admin');
       } else {
@@ -202,8 +197,6 @@ export default function App() {
   useEffect(() => {
     if (!user) return;
     
-    // 資安升級：移除了不安全的 settingsRef (密碼不再透過前端讀取)
-
     const inventoryQuery = collection(db, 'inventory');
     const unsubInventory = onSnapshot(inventoryQuery, (snapshot) => {
       const items = snapshot.docs.map((doc) => ({ ...doc.data(), id: doc.id }));
@@ -785,10 +778,10 @@ export default function App() {
     <div className="max-w-xl mx-auto bg-white p-8 rounded-lg shadow-md border border-slate-200">
       <h3 className="text-xl font-bold text-slate-800 mb-6 flex items-center gap-2"><Settings className="w-6 h-6 text-slate-600" /> 系統安全設定</h3>
       <div className="bg-blue-50 p-6 rounded-lg border border-blue-200 text-blue-800">
-        <h4 className="font-semibold mb-2 flex items-center gap-2"><ShieldCheck size={18} /> 帳號安全機制已升級 (Google 驗證)</h4>
+        <h4 className="font-semibold mb-2 flex items-center gap-2"><ShieldCheck size={18} /> 帳號安全機制</h4>
         <p className="text-sm leading-relaxed">
-          為了確保救援器材系統的安全，前端密碼與信箱登入功能已徹底廢除。<br /><br />
-          若需要新增其他管理員授權，請至 <b>Firebase Console -{'>'} Authentication</b> 進行 Google 帳號的管理。
+          為了確保救援器材系統的安全，前端密碼修改功能已徹底廢除。<br /><br />
+          若需要修改管理員密碼或新增帳號，請至 <b>Firebase Console -{'>'} Authentication</b> 進行設定與管理。
         </p>
       </div>
     </div>
@@ -916,39 +909,33 @@ export default function App() {
         </div>
       </main>
       
-      {/* 登入 Modal (改為純 Google 登入按鈕) */}
+      {/* 登入 Modal (改回信箱密碼輸入框) */}
       {showLoginModal && (
         <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-4">
           <div className="bg-white rounded-xl shadow-2xl w-full max-w-sm overflow-hidden animate-fade-in">
             <div className="bg-slate-800 p-4 text-white flex justify-between items-center"><h3 className="font-bold text-lg flex items-center gap-2"><Lock size={18} /> 管理員安全登入</h3><button onClick={() => setShowLoginModal(false)} className="text-slate-300 hover:text-white transition-colors"><X size={20} /></button></div>
-            <div className="p-6">
-              <p className="text-sm text-slate-600 mb-6 text-center">為了提升系統安全性，請使用已授權的管理員 Google 帳號進行登入。</p>
-              
-              <button 
-                onClick={handleGoogleLogin} 
-                disabled={loading} 
-                className="w-full py-3 px-4 border border-slate-200 bg-white text-slate-700 rounded-lg hover:bg-slate-50 font-medium shadow-sm transition-colors flex justify-center items-center gap-3 mb-4 disabled:opacity-50"
-              >
-                {loading ? (
-                  <Loader2 size={20} className="animate-spin text-blue-600" />
-                ) : (
-                  <>
-                    <svg viewBox="0 0 24 24" width="20" height="20" xmlns="http://www.w3.org/2000/svg">
-                      <g transform="matrix(1, 0, 0, 1, 27.009001, -39.238998)">
-                        <path fill="#4285F4" d="M -3.264 51.509 C -3.264 50.719 -3.334 49.969 -3.454 49.239 L -14.754 49.239 L -14.754 53.749 L -8.284 53.749 C -8.574 55.229 -9.424 56.479 -10.684 57.329 L -10.684 60.329 L -6.824 60.329 C -4.564 58.239 -3.264 55.159 -3.264 51.509 Z"/>
-                        <path fill="#34A853" d="M -14.754 63.239 C -11.514 63.239 -8.804 62.159 -6.824 60.329 L -10.684 57.329 C -11.764 58.049 -13.134 58.489 -14.754 58.489 C -17.884 58.489 -20.534 56.379 -21.484 53.529 L -25.464 53.529 L -25.464 56.619 C -23.494 60.539 -19.444 63.239 -14.754 63.239 Z"/>
-                        <path fill="#FBBC05" d="M -21.484 53.529 C -21.734 52.809 -21.864 52.039 -21.864 51.239 C -21.864 50.439 -21.724 49.669 -21.484 48.949 L -21.484 45.859 L -25.464 45.859 C -26.284 47.479 -26.754 49.299 -26.754 51.239 C -26.754 53.179 -26.284 54.999 -25.464 56.619 L -21.484 53.529 Z"/>
-                        <path fill="#EA4335" d="M -14.754 43.989 C -12.984 43.989 -11.404 44.599 -10.154 45.789 L -6.734 42.369 C -8.804 40.429 -11.514 39.239 -14.754 39.239 C -19.444 39.239 -23.494 41.939 -25.464 45.859 L -21.484 48.949 C -20.534 46.099 -17.884 43.989 -14.754 43.989 Z"/>
-                      </g>
-                    </svg>
-                    使用 Google 帳號登入
-                  </>
-                )}
-              </button>
-              <button type="button" onClick={() => setShowLoginModal(false)} className="w-full py-2 border rounded-lg text-slate-600 hover:bg-slate-50 font-medium transition-colors">
-                取消
-              </button>
-            </div>
+            <form onSubmit={handleLoginSubmit} className="p-6">
+              <div className="mb-4">
+                <label className="block text-sm font-medium text-slate-700 mb-2">管理員信箱 (Email)</label>
+                <div className="relative">
+                  <User className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={18} />
+                  <input type="email" autoFocus required className="w-full pl-10 pr-4 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500 outline-none" placeholder="admin@example.com" value={loginEmail} onChange={(e) => setLoginEmail(e.target.value)} />
+                </div>
+              </div>
+              <div className="mb-6">
+                <label className="block text-sm font-medium text-slate-700 mb-2">登入密碼</label>
+                <div className="relative">
+                  <KeyRound className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={18} />
+                  <input type="password" required className="w-full pl-10 pr-4 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500 outline-none" placeholder="輸入後台設定的密碼" value={loginPassword} onChange={(e) => setLoginPassword(e.target.value)} />
+                </div>
+              </div>
+              <div className="flex gap-3">
+                <button type="button" onClick={() => setShowLoginModal(false)} className="flex-1 py-2 border rounded-lg text-slate-600 hover:bg-slate-50 font-medium transition-colors">取消</button>
+                <button type="submit" disabled={loading} className="flex-1 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 font-medium shadow-sm transition-colors flex justify-center items-center gap-2">
+                  {loading ? <Loader2 size={16} className="animate-spin" /> : '安全登入'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}
