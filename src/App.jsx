@@ -43,6 +43,33 @@ const sanitizeString = (str) => {
   return String(str).trim().substring(0, 200).replace(/[<>]/g, '');
 };
 
+// --- 日期時間解析工具 (解決各瀏覽器 toLocaleString 格式差異導致排序失效) ---
+const parseSortTime = (dateStr) => {
+  if (!dateStr) return 0;
+  
+  // 1. 嘗試原生直接解析 (去除中文字干擾)
+  let time = Date.parse(String(dateStr).replace(/(上午|下午)/, '')); 
+  if (!isNaN(time)) return time;
+  
+  // 2. 若原生解析失敗，使用正則提取數字 (相容中文 toLocaleString)
+  const match = String(dateStr).match(/(\d+)/g);
+  if (match && match.length >= 5) {
+    const year = parseInt(match[0], 10);
+    const month = parseInt(match[1], 10) - 1; // 月份由 0 起算
+    const day = parseInt(match[2], 10);
+    let hour = parseInt(match[3], 10);
+    const min = parseInt(match[4], 10);
+    const sec = match[5] ? parseInt(match[5], 10) : 0;
+    
+    // 判斷 12 小時制轉換
+    if (String(dateStr).includes('下午') && hour < 12) hour += 12;
+    if (String(dateStr).includes('上午') && hour === 12) hour = 0;
+    
+    return new Date(year, month, day, hour, min, sec).getTime();
+  }
+  return 0; // 若無法解析則排到最後
+};
+
 export default function App() {
   const [user, setUser] = useState(null);
   const [activeTab, setActiveTab] = useState('approval');
@@ -191,31 +218,31 @@ export default function App() {
       setInventory(items);
     }, (error) => console.error('Sync error', error));
 
-    // 目前借出清單排序 (依借出或核准時間近到遠)
+    // 目前借出清單排序 (由近到遠) - 套用解析工具
     const loansQuery = collection(db, 'active_loans');
     const unsubLoans = onSnapshot(loansQuery, (snapshot) => {
       const items = snapshot.docs.map((doc) => ({ ...doc.data(), id: doc.id }));
       items.sort((a, b) => {
-        const timeA = new Date(a.approvedAt || a.borrowTime || 0).getTime();
-        const timeB = new Date(b.approvedAt || b.borrowTime || 0).getTime();
+        const timeA = parseSortTime(a.approvedAt || a.borrowTime);
+        const timeB = parseSortTime(b.approvedAt || b.borrowTime);
         return timeB - timeA;
       });
       setActiveLoans(items);
     }, (error) => console.error('Loans Sync error', error));
 
-    // 待審核申請排序 (依申請時間近到遠)
+    // 待審核申請排序 (由近到遠) - 套用解析工具
     const pendingQuery = collection(db, 'pending_requests');
     const unsubPending = onSnapshot(pendingQuery, (snapshot) => {
       const items = snapshot.docs.map((doc) => ({ ...doc.data(), id: doc.id }));
-      items.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+      items.sort((a, b) => parseSortTime(b.timestamp) - parseSortTime(a.timestamp));
       setPendingRequests(items);
     }, (error) => console.error('Pending Sync error', error));
 
-    // 借還紀錄排序 (依時間近到遠)
+    // 借還紀錄排序 (由近到遠) - 套用解析工具
     const logsQuery = collection(db, 'logs');
     const unsubLogs = onSnapshot(logsQuery, (snapshot) => {
       const items = snapshot.docs.map((doc) => ({ ...doc.data(), id: doc.id }));
-      items.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+      items.sort((a, b) => parseSortTime(b.timestamp) - parseSortTime(a.timestamp));
       setLogs(items);
     }, (error) => console.error('Logs Sync error', error));
 
