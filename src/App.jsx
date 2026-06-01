@@ -1,4 +1,4 @@
-// 20260511 真實Firebase + 電子郵件密碼登入版
+// 20260601 真實Firebase + 電子郵件密碼登入版 (已優化所有時間表格由近到遠排序)
 import React, { useState, useEffect, useRef } from 'react';
 import {
   Package, Calendar, Clock, User, LayoutDashboard, History, PlusCircle,
@@ -13,7 +13,7 @@ import { initializeApp } from 'firebase/app';
 import {
   getAuth,
   signInAnonymously,
-  signInWithEmailAndPassword, // 加回信箱密碼登入
+  signInWithEmailAndPassword,
   signOut,
   onAuthStateChanged,
 } from 'firebase/auth';
@@ -40,7 +40,7 @@ const db = getFirestore(app);
 // --- 資安優化：簡易資料清理工具 ---
 const sanitizeString = (str) => {
   if (!str) return '';
-  return String(str).trim().substring(0, 200).replace(/[<>]/g, ''); // 濾除角括號防 XSS
+  return String(str).trim().substring(0, 200).replace(/[<>]/g, '');
 };
 
 export default function App() {
@@ -49,7 +49,6 @@ export default function App() {
   const [userTab, setUserTab] = useState('borrow_form');
   const [role, setRole] = useState('user');
   
-  // 登入 Modal 狀態 (加回 Email 與 Password 狀態)
   const [showLoginModal, setShowLoginModal] = useState(false);
   const [loginEmail, setLoginEmail] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
@@ -70,21 +69,14 @@ export default function App() {
   const fileInputRef = useRef(null);
   const [notification, setNotification] = useState(null);
 
-  // 時間選擇器 Modal 狀態
   const [timePicker, setTimePicker] = useState({
     isOpen: false, field: null, tempHour: '12', tempMinute: '00', tempPeriod: 'PM',
   });
 
-  // 刪除確認 Modal 狀態
   const [deleteModal, setDeleteModal] = useState({ isOpen: false, itemId: null, itemName: '' });
-
-  // 歸還 Modal 狀態
   const [returnModal, setReturnModal] = useState({ isOpen: false, loan: null, returnQty: 1, isSubmitting: false });
-
-  // 駁回確認 Modal 狀態
   const [rejectModal, setRejectModal] = useState({ isOpen: false, request: null });
 
-  // 借用表單
   const [borrowForm, setBorrowForm] = useState({
     items: [], userName: '', borrowDate: '', borrowTime: '', expectedReturnDate: '', expectedReturnTime: '', photo: null,
   });
@@ -111,7 +103,6 @@ export default function App() {
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  // --- 圖片壓縮與匯入匯出函式保留 ---
   const fileToBase64 = (file) => new Promise((resolve, reject) => { const reader = new FileReader(); reader.readAsDataURL(file); reader.onload = () => resolve(reader.result); reader.onerror = (error) => reject(error); });
   const resizeAndCompressImage = (file, maxDim = 800, quality = 0.7) => new Promise((resolve, reject) => { const reader = new FileReader(); reader.readAsDataURL(file); reader.onload = (event) => { const img = new Image(); img.src = event.target.result; img.onload = () => { const canvas = document.createElement('canvas'); let { width, height } = img; if (width > height && width > maxDim) { height = Math.round((height * maxDim) / width); width = maxDim; } else if (height > maxDim) { width = Math.round((width * maxDim) / height); height = maxDim; } canvas.width = width; canvas.height = height; const ctx = canvas.getContext('2d'); ctx.drawImage(img, 0, 0, width, height); resolve(canvas.toDataURL('image/jpeg', quality)); }; img.onerror = (error) => reject(error); }; reader.onerror = (error) => reject(error); });
   const convertToTSV = (data) => { if (!data || !data.length) return ''; const headers = Object.keys(data[0]); const headerRow = headers.join('\t'); const rows = data.map((row) => headers.map((fieldName) => { let val = row[fieldName]; if (val === null || val === undefined) val = ''; if (fieldName === 'imageUrl' && val.length > 100) return '[IMAGE]'; return String(val).replace(/\t/g, ' ').replace(/\n/g, ' '); }).join('\t') ); return [headerRow, ...rows].join('\n'); };
@@ -121,7 +112,6 @@ export default function App() {
   const handleExportActiveLoans = () => exportToTxt(activeLoans.map((item) => ({ 器材名稱: item.nameZh, 借用人: item.borrower, 借出數量: item.quantity, 借出時間: item.borrowTime, 預計歸還: item.expectedReturnTime, 狀態: item.status })), '目前借出清單');
   const handleExportLogs = () => exportToTxt(logs.map((item) => ({ 時間: item.timestamp, 動作: item.action, 器材名稱: item.nameZh, 數量: item.quantity, 操作人: item.borrower, 歸還時間: item.actualReturnTime || '-' })), '借還歷史紀錄');
 
-  // --- 權限切換與正式登入流程 ---
   const handleRoleSwitch = async (targetRole) => {
     if (targetRole === 'admin') {
       if (role === 'admin') return;
@@ -129,7 +119,6 @@ export default function App() {
       setLoginPassword('');
       setShowLoginModal(true);
     } else {
-      // 登出管理員並重新以匿名身分登入 (一般使用者模式)
       try {
         setLoading(true);
         await signOut(auth);
@@ -144,7 +133,6 @@ export default function App() {
     }
   };
 
-  // 電子郵件密碼登入處理函式
   const handleLoginSubmit = async (e) => {
     e.preventDefault();
     try {
@@ -180,10 +168,8 @@ export default function App() {
     };
     initAuth();
 
-    // 監聽登入狀態改變
     const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
       setUser(currentUser);
-      // 若 currentUser 存在且不是匿名登入，即賦予管理員權限
       if (currentUser && !currentUser.isAnonymous) {
         setRole('admin');
       } else {
@@ -197,6 +183,7 @@ export default function App() {
   useEffect(() => {
     if (!user) return;
     
+    // 庫存排序 (依英文名稱)
     const inventoryQuery = collection(db, 'inventory');
     const unsubInventory = onSnapshot(inventoryQuery, (snapshot) => {
       const items = snapshot.docs.map((doc) => ({ ...doc.data(), id: doc.id }));
@@ -204,19 +191,27 @@ export default function App() {
       setInventory(items);
     }, (error) => console.error('Sync error', error));
 
+    // 目前借出清單排序 (依借出或核准時間近到遠)
     const loansQuery = collection(db, 'active_loans');
     const unsubLoans = onSnapshot(loansQuery, (snapshot) => {
       const items = snapshot.docs.map((doc) => ({ ...doc.data(), id: doc.id }));
+      items.sort((a, b) => {
+        const timeA = new Date(a.approvedAt || a.borrowTime || 0).getTime();
+        const timeB = new Date(b.approvedAt || b.borrowTime || 0).getTime();
+        return timeB - timeA;
+      });
       setActiveLoans(items);
     }, (error) => console.error('Loans Sync error', error));
 
+    // 待審核申請排序 (依申請時間近到遠)
     const pendingQuery = collection(db, 'pending_requests');
     const unsubPending = onSnapshot(pendingQuery, (snapshot) => {
       const items = snapshot.docs.map((doc) => ({ ...doc.data(), id: doc.id }));
-       items.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+      items.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
       setPendingRequests(items);
     }, (error) => console.error('Pending Sync error', error));
 
+    // 借還紀錄排序 (依時間近到遠)
     const logsQuery = collection(db, 'logs');
     const unsubLogs = onSnapshot(logsQuery, (snapshot) => {
       const items = snapshot.docs.map((doc) => ({ ...doc.data(), id: doc.id }));
@@ -232,7 +227,6 @@ export default function App() {
     };
   }, [user]);
 
-  // --- 使用者提交申請 (防呆與 Sanitization) ---
   const handleBorrowSubmit = async (e) => {
     e.preventDefault();
     if (!user) return;
@@ -252,7 +246,6 @@ export default function App() {
       return;
     }
 
-    // 基礎 Sanitization
     const safeUserName = sanitizeString(borrowForm.userName) || '匿名使用者';
 
     try {
@@ -547,7 +540,6 @@ export default function App() {
     setTimePicker({ ...timePicker, isOpen: false });
   };
 
-  // --- 改為普通的渲染函數 (Render Functions) ---
   const renderApprovalQueue = () => (
     <div className="space-y-6">
       <div className="bg-white p-6 rounded-lg shadow-sm border border-slate-200">
@@ -898,7 +890,6 @@ export default function App() {
         )}
 
         <div className="animate-fade-in">
-          {/* 在這裡改為呼叫函數的渲染方式 */}
           {activeTab === 'approval' && role === 'admin' && renderApprovalQueue()}
           {activeTab === 'dashboard' && role === 'admin' && renderInventoryOverview(false)}
           {activeTab === 'inventory' && role === 'admin' && renderInventoryManager(false)}
