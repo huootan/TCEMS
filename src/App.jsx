@@ -1,12 +1,13 @@
-// 20260601 真實Firebase + 電子郵件密碼登入版 (已優化所有時間表格由近到遠排序)
+// 20261205 真實Firebase + 器材圖片上傳編輯 + 說明補述欄位版
 import React, { useState, useEffect, useRef } from 'react';
 import {
   Package, Calendar, Clock, User, LayoutDashboard, History, PlusCircle,
   Search, Camera, CheckCircle, AlertCircle, Edit, Trash2, Save, X,
   RefreshCw, Lock, Image as ImageIcon, KeyRound, Settings, Download,
   Upload, FileText, AlertTriangle, ClipboardList, CheckSquare, XCircle,
-  ArrowRightLeft, Loader2, Info, Archive, ShieldCheck
+  ArrowRightLeft, Loader2, Info, Archive, ShieldCheck, Crop, ZoomIn
 } from 'lucide-react';
+import ImageEditorModal from './components/ImageEditorModal';
 
 // Firebase SDK Imports
 import { initializeApp } from 'firebase/app';
@@ -41,6 +42,15 @@ const db = getFirestore(app);
 const sanitizeString = (str) => {
   if (!str) return '';
   return String(str).trim().substring(0, 200).replace(/[<>]/g, '');
+};
+
+const sanitizeMultilineString = (str, maxLen = 1000) => {
+  if (!str) return '';
+  return String(str)
+    .replace(/\r\n/g, '\n')
+    .trim()
+    .substring(0, maxLen)
+    .replace(/[<>]/g, '');
 };
 
 // --- 日期時間解析工具 (解決各瀏覽器 toLocaleString 格式差異導致排序失效) ---
@@ -114,6 +124,10 @@ export default function App() {
 
   const [isEditing, setIsEditing] = useState(false);
   const [editItemForm, setEditItemForm] = useState(null);
+  const [imageEditor, setImageEditor] = useState({ isOpen: false, src: '' });
+  const [lightboxImage, setLightboxImage] = useState(null);
+  const [isDraggingImage, setIsDraggingImage] = useState(false);
+  const inventoryImageInputRef = useRef(null);
 
   const showNotification = (msg, type = 'success') => {
     setNotification({ msg, type });
@@ -135,7 +149,7 @@ export default function App() {
   const convertToTSV = (data) => { if (!data || !data.length) return ''; const headers = Object.keys(data[0]); const headerRow = headers.join('\t'); const rows = data.map((row) => headers.map((fieldName) => { let val = row[fieldName]; if (val === null || val === undefined) val = ''; if (fieldName === 'imageUrl' && val.length > 100) return '[IMAGE]'; return String(val).replace(/\t/g, ' ').replace(/\n/g, ' '); }).join('\t') ); return [headerRow, ...rows].join('\n'); };
   const exportToTxt = (data, fileName) => { try { if (data.length === 0) { showNotification('沒有資料可以匯出', 'error'); return; } const textContent = convertToTSV(data); const blob = new Blob([textContent], { type: 'text/plain;charset=utf-8' }); const url = URL.createObjectURL(blob); const link = document.createElement('a'); link.setAttribute('href', url); link.setAttribute('download', `${fileName}_${new Date().toISOString().slice(0, 10)}.txt`); document.body.appendChild(link); link.click(); document.body.removeChild(link); showNotification('匯出成功！'); } catch (error) { console.error('Export error:', error); showNotification('匯出失敗', 'error'); } };
   const handleExportAllSystemData = () => { try { const fullBackup = { meta: { version: '1.0', exportedAt: new Date().toISOString(), exportedBy: user?.uid || 'anonymous' }, data: { inventory, activeLoans, pendingRequests, logs } }; const jsonString = JSON.stringify(fullBackup, null, 2); const blob = new Blob([jsonString], { type: 'application/json' }); const url = URL.createObjectURL(blob); const link = document.createElement('a'); link.setAttribute('href', url); link.setAttribute('download', `warehouse_backup_${new Date().toISOString().slice(0, 10)}.json`); document.body.appendChild(link); link.click(); document.body.removeChild(link); showNotification('完整備份匯出成功'); } catch (error) { showNotification('匯出失敗', 'error'); } };
-  const handleExportInventory = () => exportToTxt(inventory.map((item) => ({ 中文名稱: item.nameZh, 英文名稱: item.nameEn, 位置: item.location, 總數量: item.total, 在庫數量: item.inStock })), '器材庫存清單');
+  const handleExportInventory = () => exportToTxt(inventory.map((item) => ({ 中文名稱: item.nameZh, 英文名稱: item.nameEn, 位置: item.location, 總數量: item.total, 在庫數量: item.inStock, 說明: item.description || '' })), '器材庫存清單');
   const handleExportActiveLoans = () => exportToTxt(activeLoans.map((item) => ({ 器材名稱: item.nameZh, 借用人: item.borrower, 借出數量: item.quantity, 借出時間: item.borrowTime, 預計歸還: item.expectedReturnTime, 狀態: item.status })), '目前借出清單');
   const handleExportLogs = () => exportToTxt(logs.map((item) => ({ 時間: item.timestamp, 動作: item.action, 器材名稱: item.nameZh, 數量: item.quantity, 操作人: item.borrower, 歸還時間: item.actualReturnTime || '-' })), '借還歷史紀錄');
 
@@ -471,37 +485,95 @@ export default function App() {
     }
   };
 
-  const handleInventoryImageChange = async (e) => {
-    const file = e.target.files[0];
-    if (file) {
-      try {
-        let base64;
-        if (file.size > 500 * 1024) {
-          showNotification('圖片較大，自動壓縮中...', 'warning');
-          base64 = await resizeAndCompressImage(file, 800, 0.7);
-        } else {
-          base64 = await fileToBase64(file);
-        }
-        setEditItemForm({ ...editItemForm, imageUrl: base64 });
-      } catch (err) {
-        showNotification('圖片處理失敗', 'error');
-      }
+  const processSelectedInventoryFile = async (file) => {
+    if (!file) return;
+    if (!file.type || !file.type.startsWith('image/')) {
+      showNotification('請選擇圖片檔案 (JPG / PNG / WebP 等)', 'error');
+      return;
+    }
+    if (file.size > 20 * 1024 * 1024) {
+      showNotification('圖片檔案過大，請選擇 20MB 以下的圖片', 'error');
+      return;
+    }
+    try {
+      const dataUrl = await fileToBase64(file);
+      setImageEditor({ isOpen: true, src: dataUrl });
+    } catch (err) {
+      console.error('Image read error:', err);
+      showNotification('圖片讀取失敗，請重試', 'error');
     }
   };
 
-  const startEditItem = (item) => { setEditItemForm({ ...item, imageUrl: item.imageUrl || '' }); setIsEditing(true); };
-  const startAddNewItem = () => { setEditItemForm({ id: null, nameZh: '', nameEn: '', location: '', total: 1, inStock: 1, imageUrl: '' }); setIsEditing(true); };
+  const handleInventoryImageChange = async (e) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      await processSelectedInventoryFile(file);
+    }
+    e.target.value = '';
+  };
+
+  const handleInventoryImageDrop = async (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDraggingImage(false);
+    const file = e.dataTransfer?.files?.[0];
+    if (file) {
+      await processSelectedInventoryFile(file);
+    }
+  };
+
+  const handleOpenImageEditor = () => {
+    if (!editItemForm?.imageUrl) return;
+    setImageEditor({ isOpen: true, src: editItemForm.imageUrl });
+  };
+
+  const handleApplyEditedImage = (compressedDataUrl) => {
+    setEditItemForm((prev) => (prev ? { ...prev, imageUrl: compressedDataUrl } : prev));
+    setImageEditor({ isOpen: false, src: '' });
+    showNotification('圖片已套用並完成最佳化壓縮');
+  };
+
+  const startEditItem = (item) => {
+    setEditItemForm({
+      ...item,
+      nameEn: item.nameEn || '',
+      imageUrl: item.imageUrl || '',
+      description: item.description || '',
+    });
+    setIsEditing(true);
+  };
+
+  const startAddNewItem = () => {
+    setEditItemForm({
+      id: null,
+      nameZh: '',
+      nameEn: '',
+      location: '',
+      total: 1,
+      inStock: 1,
+      imageUrl: '',
+      description: '',
+    });
+    setIsEditing(true);
+  };
 
   const handleSaveItem = async (e) => {
     e.preventDefault();
     if (!user || !editItemForm.nameZh || !editItemForm.total) return;
+
+    if (editItemForm.imageUrl && editItemForm.imageUrl.length > 750000) {
+      showNotification('圖片容量超過資料庫限制，請點擊「編輯圖片」重新裁切壓縮後再儲存', 'error');
+      return;
+    }
+
     try {
       const saveData = {
         nameZh: sanitizeString(editItemForm.nameZh),
         nameEn: sanitizeString(editItemForm.nameEn),
         location: sanitizeString(editItemForm.location),
         total: parseInt(editItemForm.total, 10),
-        imageUrl: editItemForm.imageUrl || '' 
+        imageUrl: editItemForm.imageUrl || '',
+        description: sanitizeMultilineString(editItemForm.description || '', 1000),
       };
 
       if (editItemForm.id) {
@@ -520,6 +592,7 @@ export default function App() {
       setIsEditing(false);
       setEditItemForm(null);
     } catch (error) {
+      console.error('Save item error:', error);
       showNotification('儲存失敗', 'error');
     }
   };
@@ -663,11 +736,19 @@ export default function App() {
   };
 
   const renderInventoryManager = (readOnly = false) => {
-    const itemLoans = viewDetailItem ? activeLoans.filter(loan => loan.itemId === viewDetailItem.id) : [];
+    const activeDetailItem = viewDetailItem
+      ? inventory.find((i) => i.id === viewDetailItem.id) || viewDetailItem
+      : null;
+    const itemLoans = activeDetailItem ? activeLoans.filter(loan => loan.itemId === activeDetailItem.id) : [];
     const filteredInventory = inventory.filter(item => {
       if (!inventorySearch.trim()) return true;
       const term = inventorySearch.toLowerCase();
-      return (item.nameZh || '').toLowerCase().includes(term) || (item.nameEn || '').toLowerCase().includes(term) || (item.location || '').toLowerCase().includes(term);
+      return (
+        (item.nameZh || '').toLowerCase().includes(term) ||
+        (item.nameEn || '').toLowerCase().includes(term) ||
+        (item.location || '').toLowerCase().includes(term) ||
+        (item.description || '').toLowerCase().includes(term)
+      );
     });
 
     return (
@@ -684,7 +765,7 @@ export default function App() {
         </div>
         <div className="mb-4 relative">
           <Search className="w-5 h-5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-          <input type="text" placeholder="搜尋器材..." className="w-full pl-10 pr-10 py-2.5 border border-slate-300 rounded-lg focus:ring-2 focus:ring-purple-500 outline-none" value={inventorySearch} onChange={(e) => setInventorySearch(e.target.value)} />
+          <input type="text" placeholder="搜尋器材名稱、位置或說明..." className="w-full pl-10 pr-10 py-2.5 border border-slate-300 rounded-lg focus:ring-2 focus:ring-purple-500 outline-none" value={inventorySearch} onChange={(e) => setInventorySearch(e.target.value)} />
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-sm text-left">
@@ -697,8 +778,38 @@ export default function App() {
               ) : (
                 filteredInventory.map((item) => (
                   <tr key={item.id} className="hover:bg-slate-50 group cursor-pointer transition-colors" onClick={() => setViewDetailItem(item)}>
-                    <td className="p-3 text-center">{item.imageUrl ? <img src={item.imageUrl} alt={item.nameZh} className="w-12 h-12 object-cover rounded-md border mx-auto" /> : <div className="w-12 h-12 bg-slate-100 rounded-md border mx-auto flex items-center justify-center"><ImageIcon className="text-slate-300 w-6 h-6" /></div>}</td>
-                    <td className="p-3"><div className="font-medium text-slate-800">{item.nameZh}</div><div className="text-xs text-slate-500">{item.nameEn}</div></td>
+                    <td className="p-3 text-center">
+                      {item.imageUrl ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setLightboxImage({ src: item.imageUrl, title: item.nameZh });
+                          }}
+                          className="relative group/img inline-block rounded-md overflow-hidden border border-slate-200 focus:outline-none focus:ring-2 focus:ring-purple-500"
+                          title="點擊放大檢視圖片"
+                        >
+                          <img src={item.imageUrl} alt={item.nameZh} className="w-12 h-12 object-cover block" />
+                          <span className="absolute inset-0 bg-black/40 opacity-0 group-hover/img:opacity-100 transition-opacity flex items-center justify-center text-white">
+                            <ZoomIn size={14} />
+                          </span>
+                        </button>
+                      ) : (
+                        <div className="w-12 h-12 bg-slate-100 rounded-md border mx-auto flex items-center justify-center">
+                          <ImageIcon className="text-slate-300 w-6 h-6" />
+                        </div>
+                      )}
+                    </td>
+                    <td className="p-3">
+                      <div className="font-medium text-slate-800">{item.nameZh}</div>
+                      {item.nameEn && <div className="text-xs text-slate-500">{item.nameEn}</div>}
+                      {item.description && (
+                        <div className="text-xs text-slate-500 mt-1 flex items-center gap-1 max-w-xs" title={item.description}>
+                          <FileText size={12} className="text-purple-500 shrink-0" />
+                          <span className="truncate">{item.description}</span>
+                        </div>
+                      )}
+                    </td>
                     <td className="p-3 text-slate-600">{item.location}</td>
                     <td className="p-3 text-center font-bold">{item.total}</td>
                     <td className="p-3 text-center text-green-600">{item.inStock}</td>
@@ -707,8 +818,8 @@ export default function App() {
                     {!readOnly && (
                       <td className="p-3 text-right">
                         <div className="flex justify-end gap-2 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
-                          <button onClick={(e) => { e.stopPropagation(); startEditItem(item); }} className="text-slate-400 hover:text-blue-600 p-1"><Edit size={16} /></button>
-                          <button onClick={(e) => { e.stopPropagation(); handleDeleteItem(item.id); }} className="text-slate-400 hover:text-red-600 p-1"><Trash2 size={16} /></button>
+                          <button onClick={(e) => { e.stopPropagation(); startEditItem(item); }} className="text-slate-400 hover:text-blue-600 p-1" title="編輯器材、圖片與說明"><Edit size={16} /></button>
+                          <button onClick={(e) => { e.stopPropagation(); handleDeleteItem(item.id); }} className="text-slate-400 hover:text-red-600 p-1" title="刪除器材"><Trash2 size={16} /></button>
                         </div>
                       </td>
                     )}
@@ -720,47 +831,228 @@ export default function App() {
         </div>
         
         {/* Detail Modal */}
-        {viewDetailItem && (
+        {activeDetailItem && (
           <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-4" onClick={() => setViewDetailItem(null)}>
             <div className="bg-white rounded-xl shadow-2xl w-full max-w-2xl overflow-hidden animate-fade-in flex flex-col max-h-[90vh]" onClick={e => e.stopPropagation()}>
               <div className="bg-purple-600 p-4 text-white flex justify-between items-center shrink-0">
-                <h3 className="font-bold text-lg flex items-center gap-2"><Info size={20} /> 借出明細：{viewDetailItem.nameZh}</h3>
+                <h3 className="font-bold text-lg flex items-center gap-2"><Info size={20} /> 器材詳情：{activeDetailItem.nameZh}</h3>
                 <button onClick={() => setViewDetailItem(null)} className="text-purple-200 hover:text-white transition-colors"><X size={20} /></button>
               </div>
-              <div className="p-6 overflow-y-auto">
-                <h4 className="font-bold text-slate-700 mb-3 flex items-center gap-2"><Clock size={16} className="text-purple-600" /> 目前借用人列表</h4>
-                {itemLoans.length === 0 ? (
-                  <div className="text-center py-8 bg-slate-50 rounded-lg text-slate-400">目前沒有人借用此器材</div>
-                ) : (
-                  <div className="overflow-x-auto border border-slate-200 rounded-lg">
-                    <table className="w-full text-sm text-left">
-                      <thead className="bg-slate-50 text-slate-600 border-b"><tr><th className="p-3">借用人</th><th className="p-3">數量</th><th className="p-3">預計歸還</th></tr></thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {itemLoans.map((loan) => (
-                          <tr key={loan.id} className="hover:bg-slate-50"><td className="p-3 font-medium text-slate-800">{loan.borrower}</td><td className="p-3 font-bold text-purple-600">x {loan.quantity}</td><td className="p-3 text-amber-600">{loan.expectedReturnTime}</td></tr>
-                        ))}
-                      </tbody>
-                    </table>
+              <div className="p-6 overflow-y-auto space-y-5">
+                {/* Equipment Photo + Basic Info */}
+                <div className="flex flex-col sm:flex-row gap-5">
+                  <div className="sm:w-48 shrink-0">
+                    {activeDetailItem.imageUrl ? (
+                      <button
+                        type="button"
+                        onClick={() => setLightboxImage({ src: activeDetailItem.imageUrl, title: activeDetailItem.nameZh })}
+                        className="relative group/detailimg w-full h-48 rounded-lg overflow-hidden border border-slate-200 bg-slate-50 block focus:outline-none focus:ring-2 focus:ring-purple-500"
+                      >
+                        <img src={activeDetailItem.imageUrl} alt={activeDetailItem.nameZh} className="w-full h-full object-cover" />
+                        <span className="absolute bottom-2 right-2 bg-black/65 text-white text-xs px-2 py-1 rounded-md flex items-center gap-1 opacity-90 group-hover/detailimg:opacity-100">
+                          <ZoomIn size={12} /> 點擊放大
+                        </span>
+                      </button>
+                    ) : (
+                      <div className="w-full h-48 rounded-lg border border-dashed border-slate-300 bg-slate-50 flex flex-col items-center justify-center text-slate-400 gap-2">
+                        <ImageIcon className="w-10 h-10 text-slate-300" />
+                        <span className="text-xs">尚未上傳圖片</span>
+                      </div>
+                    )}
                   </div>
-                )}
+                  <div className="flex-1 flex flex-col justify-between gap-3">
+                    <div>
+                      <div className="text-xl font-bold text-slate-800">{activeDetailItem.nameZh}</div>
+                      {activeDetailItem.nameEn && <div className="text-sm text-slate-500 mt-0.5">{activeDetailItem.nameEn}</div>}
+                      <div className="mt-3 text-sm text-slate-600">
+                        存放位置：<span className="font-semibold text-slate-800">{activeDetailItem.location || '-'}</span>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-3 gap-2 pt-2">
+                      <div className="bg-slate-50 border border-slate-200 rounded-lg p-2.5 text-center">
+                        <div className="text-xs text-slate-500">總數量</div>
+                        <div className="text-lg font-bold text-slate-800">{activeDetailItem.total}</div>
+                      </div>
+                      <div className="bg-green-50 border border-green-200 rounded-lg p-2.5 text-center">
+                        <div className="text-xs text-green-700">在庫</div>
+                        <div className="text-lg font-bold text-green-600">{activeDetailItem.inStock}</div>
+                      </div>
+                      <div className="bg-red-50 border border-red-200 rounded-lg p-2.5 text-center">
+                        <div className="text-xs text-red-700">借出</div>
+                        <div className="text-lg font-bold text-red-500">{activeDetailItem.total - activeDetailItem.inStock}</div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Equipment Description / Notes */}
+                <div className="bg-slate-50 border border-slate-200 rounded-lg p-4">
+                  <h4 className="font-bold text-slate-700 mb-2 flex items-center gap-2 text-sm">
+                    <FileText size={16} className="text-purple-600" /> 器材說明與補述
+                  </h4>
+                  {activeDetailItem.description ? (
+                    <p className="text-sm text-slate-700 whitespace-pre-wrap break-words leading-relaxed">
+                      {activeDetailItem.description}
+                    </p>
+                  ) : (
+                    <p className="text-sm text-slate-400 italic">尚無補充說明</p>
+                  )}
+                </div>
+
+                {/* Active Loans List */}
+                <div>
+                  <h4 className="font-bold text-slate-700 mb-3 flex items-center gap-2 text-sm"><Clock size={16} className="text-purple-600" /> 目前借用人列表</h4>
+                  {itemLoans.length === 0 ? (
+                    <div className="text-center py-6 bg-slate-50 rounded-lg text-slate-400 text-sm">目前沒有人借用此器材</div>
+                  ) : (
+                    <div className="overflow-x-auto border border-slate-200 rounded-lg">
+                      <table className="w-full text-sm text-left">
+                        <thead className="bg-slate-50 text-slate-600 border-b"><tr><th className="p-3">借用人</th><th className="p-3">數量</th><th className="p-3">預計歸還</th></tr></thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {itemLoans.map((loan) => (
+                            <tr key={loan.id} className="hover:bg-slate-50"><td className="p-3 font-medium text-slate-800">{loan.borrower}</td><td className="p-3 font-bold text-purple-600">x {loan.quantity}</td><td className="p-3 text-amber-600">{loan.expectedReturnTime}</td></tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
               </div>
-              <div className="p-4 border-t border-slate-100 bg-slate-50 text-right shrink-0">
-                <button onClick={() => setViewDetailItem(null)} className="px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded-lg font-medium">關閉</button>
+              <div className="p-4 border-t border-slate-100 bg-slate-50 flex justify-between items-center gap-2 shrink-0">
+                {!readOnly ? (
+                  <button
+                    type="button"
+                    onClick={() => startEditItem(activeDetailItem)}
+                    className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-medium text-sm flex items-center gap-1.5 transition-colors"
+                  >
+                    <Edit size={15} /> 編輯器材／圖片／說明
+                  </button>
+                ) : (
+                  <div />
+                )}
+                <button onClick={() => setViewDetailItem(null)} className="px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded-lg font-medium text-sm">關閉</button>
               </div>
             </div>
           </div>
         )}
 
         {/* Edit Modal */}
-        {isEditing && (
+        {isEditing && editItemForm && (
           <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-            <div className="bg-white rounded-xl shadow-2xl w-full max-w-md overflow-hidden animate-fade-in max-h-[90vh] overflow-y-auto">
-              <div className="bg-slate-50 p-4 border-b flex justify-between items-center"><h3 className="font-bold text-lg">{editItemForm.id ? '編輯器材' : '新增器材'}</h3><button onClick={() => setIsEditing(false)}><X size={20}/></button></div>
-              <form onSubmit={handleSaveItem} className="p-6 space-y-4">
-                 <div><label className="block text-sm font-medium mb-1">器材中文名稱</label><input type="text" required className="w-full p-2 border rounded" value={editItemForm.nameZh} onChange={(e) => setEditItemForm({ ...editItemForm, nameZh: e.target.value })} /></div>
-                 <div><label className="block text-sm font-medium mb-1">存放位置</label><input type="text" required className="w-full p-2 border rounded" value={editItemForm.location} onChange={(e) => setEditItemForm({ ...editItemForm, location: e.target.value })} /></div>
-                 <div><label className="block text-sm font-medium mb-1">總數量</label><input type="number" min="1" required className="w-full p-2 border rounded" value={editItemForm.total} onChange={(e) => setEditItemForm({ ...editItemForm, total: e.target.value })} /></div>
-                 <div className="pt-2 flex gap-3"><button type="button" onClick={() => setIsEditing(false)} className="flex-1 py-2 border rounded">取消</button><button type="submit" className="flex-1 py-2 bg-blue-600 text-white rounded">儲存</button></div>
+            <div className="bg-white rounded-xl shadow-2xl w-full max-w-lg overflow-hidden animate-fade-in max-h-[92vh] flex flex-col">
+              <div className="bg-slate-50 p-4 border-b flex justify-between items-center shrink-0">
+                <h3 className="font-bold text-lg text-slate-800">{editItemForm.id ? '編輯器材' : '新增器材'}</h3>
+                <button type="button" onClick={() => setIsEditing(false)} className="text-slate-400 hover:text-slate-600"><X size={20}/></button>
+              </div>
+              <form onSubmit={handleSaveItem} className="p-6 space-y-4 overflow-y-auto">
+                {/* Image Upload & Edit Area */}
+                <div>
+                  <label className="block text-sm font-medium text-slate-700 mb-2">器材圖片</label>
+                  <input
+                    ref={inventoryImageInputRef}
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={handleInventoryImageChange}
+                  />
+                  {editItemForm.imageUrl ? (
+                    <div className="border border-slate-200 rounded-lg p-3 bg-slate-50 space-y-3">
+                      <div className="relative flex justify-center bg-white rounded-md border border-slate-200 p-2">
+                        <img
+                          src={editItemForm.imageUrl}
+                          alt="器材預覽"
+                          className="max-h-48 max-w-full object-contain rounded cursor-pointer"
+                          onClick={() => setLightboxImage({ src: editItemForm.imageUrl, title: editItemForm.nameZh || '器材預覽' })}
+                        />
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={handleOpenImageEditor}
+                          className="flex-1 min-w-[110px] py-2 px-3 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 transition-colors"
+                        >
+                          <Crop size={14} /> 編輯圖片
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => inventoryImageInputRef.current?.click()}
+                          className="flex-1 min-w-[110px] py-2 px-3 bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 rounded-lg text-xs font-medium flex items-center justify-center gap-1.5 transition-colors"
+                        >
+                          <Upload size={14} /> 更換圖片
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditItemForm({ ...editItemForm, imageUrl: '' })}
+                          className="py-2 px-3 bg-red-50 hover:bg-red-100 border border-red-200 text-red-600 rounded-lg text-xs font-medium flex items-center justify-center gap-1 transition-colors"
+                        >
+                          <Trash2 size={14} /> 移除
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div
+                      onClick={() => inventoryImageInputRef.current?.click()}
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        setIsDraggingImage(true);
+                      }}
+                      onDragLeave={() => setIsDraggingImage(false)}
+                      onDrop={handleInventoryImageDrop}
+                      className={`border-2 border-dashed rounded-lg p-6 text-center cursor-pointer transition-colors ${
+                        isDraggingImage
+                          ? 'border-blue-500 bg-blue-50'
+                          : 'border-slate-300 hover:border-blue-400 hover:bg-slate-50'
+                      }`}
+                    >
+                      <div className="w-12 h-12 rounded-full bg-blue-50 text-blue-600 flex items-center justify-center mx-auto mb-2">
+                        <Camera size={22} />
+                      </div>
+                      <p className="text-sm font-medium text-slate-700">點擊上傳圖片、拍照，或拖曳檔案至此</p>
+                      <p className="text-xs text-slate-400 mt-1">支援 JPG / PNG / WebP，上傳後可直接裁切、旋轉與自動壓縮</p>
+                    </div>
+                  )}
+                </div>
+
+                <div>
+                  <label className="block text-sm font-medium text-slate-700 mb-1">器材中文名稱</label>
+                  <input type="text" required className="w-full p-2.5 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none" value={editItemForm.nameZh} onChange={(e) => setEditItemForm({ ...editItemForm, nameZh: e.target.value })} />
+                </div>
+
+                <div>
+                  <label className="block text-sm font-medium text-slate-700 mb-1">器材英文名稱 / 型號 <span className="text-xs text-slate-400 font-normal">(選填)</span></label>
+                  <input type="text" placeholder="例如：Petzl I'D S / ASAP Lock" className="w-full p-2.5 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none" value={editItemForm.nameEn || ''} onChange={(e) => setEditItemForm({ ...editItemForm, nameEn: e.target.value })} />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-sm font-medium text-slate-700 mb-1">存放位置</label>
+                    <input type="text" required className="w-full p-2.5 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none" value={editItemForm.location} onChange={(e) => setEditItemForm({ ...editItemForm, location: e.target.value })} />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-slate-700 mb-1">總數量</label>
+                    <input type="number" min="1" required className="w-full p-2.5 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none" value={editItemForm.total} onChange={(e) => setEditItemForm({ ...editItemForm, total: e.target.value })} />
+                  </div>
+                </div>
+
+                <div>
+                  <div className="flex justify-between items-center mb-1">
+                    <label className="block text-sm font-medium text-slate-700">說明／補述 <span className="text-xs text-slate-400 font-normal">(選填)</span></label>
+                    <span className="text-xs text-slate-400">{(editItemForm.description || '').length} / 1000</span>
+                  </div>
+                  <textarea
+                    rows={4}
+                    maxLength={1000}
+                    placeholder="可補述器材規格、使用注意事項、序號、檢驗日期或裝備狀況等..."
+                    className="w-full p-2.5 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none resize-y text-sm"
+                    value={editItemForm.description || ''}
+                    onChange={(e) => setEditItemForm({ ...editItemForm, description: e.target.value })}
+                  />
+                </div>
+
+                <div className="pt-2 flex gap-3">
+                  <button type="button" onClick={() => setIsEditing(false)} className="flex-1 py-2.5 border border-slate-300 rounded-lg text-slate-700 hover:bg-slate-50 font-medium">取消</button>
+                  <button type="submit" className="flex-1 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-medium shadow-sm">儲存</button>
+                </div>
               </form>
             </div>
           </div>
@@ -1005,6 +1297,46 @@ export default function App() {
             <h3 className="text-xl font-bold mb-2">確定要刪除嗎？</h3>
             <p className="text-slate-500 mb-6">即將刪除 <span className="font-bold text-slate-800">{deleteModal.itemName}</span>。<br />此動作<span className="text-red-600 font-bold">無法復原</span>。</p>
             <div className="flex gap-3"><button onClick={() => setDeleteModal({ isOpen: false, itemId: null, itemName: '' })} className="flex-1 py-3 border rounded-lg">取消</button><button onClick={executeDelete} className="flex-1 py-3 bg-red-600 text-white rounded-lg">確認刪除</button></div>
+          </div>
+        </div>
+      )}
+
+      {/* Interactive Image Editor Modal */}
+      <ImageEditorModal
+        isOpen={imageEditor.isOpen}
+        imageSrc={imageEditor.src}
+        onCancel={() => setImageEditor({ isOpen: false, src: '' })}
+        onApply={handleApplyEditedImage}
+        onReplaceFile={processSelectedInventoryFile}
+      />
+
+      {/* Fullscreen Image Lightbox */}
+      {lightboxImage && (
+        <div
+          className="fixed inset-0 bg-black/85 backdrop-blur-sm flex items-center justify-center z-[70] p-4"
+          onClick={() => setLightboxImage(null)}
+        >
+          <div
+            className="relative max-w-4xl max-h-[90vh] flex flex-col items-center"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              onClick={() => setLightboxImage(null)}
+              className="absolute -top-10 right-0 text-white/80 hover:text-white flex items-center gap-1 text-sm bg-black/40 px-3 py-1.5 rounded-full"
+            >
+              <X size={18} /> 關閉
+            </button>
+            <img
+              src={lightboxImage.src}
+              alt={lightboxImage.title || '器材圖片'}
+              className="max-w-full max-h-[82vh] object-contain rounded-lg shadow-2xl bg-slate-900"
+            />
+            {lightboxImage.title && (
+              <div className="mt-3 text-white text-sm font-medium bg-black/50 px-4 py-1.5 rounded-full">
+                {lightboxImage.title}
+              </div>
+            )}
           </div>
         </div>
       )}

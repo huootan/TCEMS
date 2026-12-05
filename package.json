@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.0.0",
   "type": "module",
-  "homepage": "[https://huootan.github.io/tressgithub/](https://huootan.github.io/tressgithub/)",
+  "homepage": "https://huootan.github.io/TCEMS/",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
@@ -35,12 +35,5 @@
   },
   "overrides": {
     "vite": "^8.0.0-beta.13"
-  },
-  "scripts": {
-    "predeploy": "npm run build",
-    "deploy": "gh-pages -d dist",
-    "dev": "vite",
-    "build": "vite build",
-    "preview": "vite preview"
   }
 }
